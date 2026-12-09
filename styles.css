@@ -95,3 +95,9 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .onizleme-tablo th { color: #666; font-weight: 600; }
 .etiket { background: #e6f4ea; color: #1e7b34; border-radius: 6px; padding: 1px 6px; font-size: 12px; }
 .uyari { background: #fff4e5; color: #8a4b00; border-radius: 10px; padding: 8px 12px; margin-top: 10px; font-size: 13px; }
+
+/* Kontrol davetleri */
+.davet-rozet { margin-top: 3px; font-size: 12.5px; color: #8a5a00; background: #fff4d6; border-radius: 6px; padding: 2px 6px; display: inline-block; }
+.satir.davet .sag { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.satir.davet .sonuc { font-size: 13px; font-weight: 600; white-space: nowrap; }
+#eylemler .ikon { min-width: 40px; width: auto; padding: 0 8px; }

@@ -3,7 +3,7 @@
  * Bağlantı bilgisi koda gömülü değildir; paylaşım linkiyle gelir ve telefonda saklanır. */
 'use strict';
 
-const SURUM = '1.1';
+const SURUM = '1.2';
 
 // ------------------------------------------------------------------ kontrol adımları
 const TURLER = [
@@ -66,6 +66,8 @@ function bildir(mesaj, sure = 2600) {
 const ayar = Object.assign({ adres: '', anahtar: '', ad: '', cihaz: '' }, oku('ayar', {}));
 if (!ayar.cihaz) { ayar.cihaz = uuid(); sakla('ayar', ayar); }
 let veri = oku('veri', { assemblyler: [], kontroller: [], projeler: [], kullanicilar: null, zaman: null });
+veri.davetler ||= [];
+let gorulenDavet = oku('gorulenDavet', null);   // bildirim gösterilmiş davet kimlikleri (null: ilk açılış)
 let ben = oku('ben', { ad: '', rol: '', yonetici: false, admin: false });
 let bekleyen = oku('bekleyen', []);           // E-Tablo'ya gönderilmemiş kontroller
 let senk = { calisiyor: false, hata: null };
@@ -187,9 +189,10 @@ async function senkronize(sessiz) {
     const j = await oku_();
     veri = {
       assemblyler: nesneler(j.assemblyler), kontroller: nesneler(j.kontroller), projeler: nesneler(j.projeler),
-      kullanicilar: j.kullanicilar ? nesneler(j.kullanicilar) : null, zaman: simdi()
+      kullanicilar: j.kullanicilar ? nesneler(j.kullanicilar) : null, davetler: nesneler(j.davetler), zaman: simdi()
     };
     sakla('veri', veri);
+    davetBildir();
   } catch (e) {
     senk.hata = e.message || String(e);
     if (!sessiz) bildir('Eşitleme olmadı: ' + senk.hata, 4000);
@@ -199,6 +202,103 @@ async function senkronize(sessiz) {
 }
 window.addEventListener('online', () => senkronize(true));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) senkronize(true); });
+// Uygulama açıkken 2 dakikada bir yeni davet / kontrol var mı bakılır
+setInterval(() => { if (!document.hidden && navigator.onLine) senkronize(true); }, 120000);
+
+// ------------------------------------------------------------------ kontrol davetleri
+/** Telefonda girilmiş ama henüz gönderilmemiş sonuçlu kontrol daveti fiilen kapatır */
+const yereldeKapandi = d => bekleyen.some(k => k['Proje No'] === d['Proje No'] && k['Assembly No'] === d['Assembly No'] &&
+  turBul(k['Kontrol Türü'])?.ad === turBul(d['Kontrol Türü'])?.ad && (k['Durum'] === 'Uygun' || k['Durum'] === 'Uygun Değil'));
+const acikDavetler = () => (veri.davetler || []).filter(d => d['Durum'] === 'Bekliyor' && !yereldeKapandi(d))
+  .sort((x, y) => (x['Davet Zamanı'] || '').localeCompare(y['Davet Zamanı'] || ''));
+const davetBul = (p, a, turAd) => acikDavetler().find(d => d['Proje No'] === p && d['Assembly No'] === a && turBul(d['Kontrol Türü'])?.ad === turAd);
+const kaliteMi = () => ben.rol === 'Kalite';
+
+/** Yeni gelen davetler: Kalite rolündekilere uygulama içi + (izin varsa) sistem bildirimi */
+function davetBildir() {
+  const acik = acikDavetler();
+  const ilk = gorulenDavet === null;
+  const gorulen = new Set(gorulenDavet || []);
+  const yeni = acik.filter(d => !gorulen.has(d['Davet ID']) && d['Benim'] !== 'Evet');
+  gorulenDavet = acik.map(d => d['Davet ID']); sakla('gorulenDavet', gorulenDavet);
+  if (ilk || !yeni.length || !kaliteMi()) return;
+  const baslik = yeni.length === 1 ? 'Kontrol daveti' : yeni.length + ' yeni kontrol daveti';
+  const metin = yeni.slice(0, 3).map(d => `${d['Proje No']} / ${d['Assembly No']} • ${d['Kontrol Türü']} (${d['Davet Eden']})`).join('\n');
+  bildir('🔔 ' + baslik + ': ' + metin.split('\n')[0], 6000);
+  try {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      const n = new Notification(baslik, { body: metin, icon: 'icons/icon-192.png', tag: 'davet' });
+      n.onclick = () => { window.focus(); git('davetler'); n.close(); };
+    }
+  } catch (e) { console.warn(e); }
+}
+
+function davetPenceresi(projeNo, asmNo, secili) {
+  const a = imalatBul(projeNo, asmNo); if (!a) return;
+  const adimlar = gerekliler(a['Gerekli Kontroller']);
+  const son = sonKontroller(kontrolleri(projeNo, asmNo));
+  const adaylar = adimlar.filter(t => son[t.ad]?.['Durum'] !== 'Uygun');
+  const liste = adaylar.length ? adaylar : adimlar;
+  const ilk = liste.find(t => t.ad === secili) || liste.find(t => !davetBul(projeNo, asmNo, t.ad)) || liste[0];
+  pencere(`<h2>Kalite'yi davet et</h2>
+    <p class="aciklama"><b>${kacis(projeNo)} / ${kacis(asmNo)}</b> — hangi kontrol için hazır?</p>
+    <label class="alan">Kontrol adımı</label>
+    <select class="girdi" id="dtur">${liste.map(t => `<option ${t === ilk ? 'selected' : ''}>${kacis(t.ad)}</option>`).join('')}</select>
+    <div id="dvar"></div>
+    <label class="alan">Not (yer, saat vb.)</label><input class="girdi" id="dnot" placeholder="ör. 2. holde, öğleden sonra hazır">
+    <div class="pencere-dugmeler"><button class="dugme ikincil" value="iptal">Vazgeç</button>
+      <button class="dugme" type="button" id="dgonder">Davet et</button></div>`,
+    (k, kapat) => {
+      const goster = () => {
+        const d = davetBul(projeNo, asmNo, k.querySelector('#dtur').value);
+        k.querySelector('#dvar').innerHTML = d ? `<div class="uyari">Bu adım için zaten davet var: ${kacis(d['Davet Eden'])}, ${kacis(d['Davet Zamanı'])}</div>` : '';
+      };
+      k.querySelector('#dtur').onchange = goster; goster();
+      k.querySelector('#dgonder').onclick = () => {
+        const tur = k.querySelector('#dtur').value, not = k.querySelector('#dnot').value.trim();
+        kapat();
+        sunucuIslemi('Davet gönderildi; Kalite\'ye bildirim gidecek', async () => {
+          const r = await islem('davetEt', { projeNo, assemblyNo: asmNo, tur, not, ad: ayar.ad });
+          if (r.zatenVar) bildir('Bu adım için zaten davet vardı (' + r.davetEden + ')', 4000);
+        });
+      };
+    });
+}
+
+let davetFiltre = 'acik';
+function davetlerSayfasi(ic) {
+  ustBaslik('Kontrol Bekleyenler', true);
+  eylemler([['↻', 'Eşitle', () => senkronize()]]);
+  const tum = veri.davetler || [];
+  const acik = acikDavetler();
+  const filtreler = [['acik', `Bekleyen (${acik.length})`], ['benim', 'Davetlerim'], ['kapali', 'Kapananlar']];
+  const liste = davetFiltre === 'acik' ? acik
+    : davetFiltre === 'benim' ? tum.filter(d => d['Benim'] === 'Evet').slice().reverse()
+      : tum.filter(d => d['Durum'] !== 'Bekliyor' || yereldeKapandi(d)).sort((x, y) => (y['Kapanma Zamanı'] || '').localeCompare(x['Kapanma Zamanı'] || ''));
+  const bildirimDugmesi = 'Notification' in window && Notification.permission === 'default' && kaliteMi();
+  ic.innerHTML = `
+    ${bildirimDugmesi ? '<button class="dugme ikincil tam" id="izin" type="button">🔔 Bildirimlere izin ver (uygulama açıkken)</button>' : ''}
+    <div class="cipler">${filtreler.map(([d, e]) => `<button class="cip ${d === davetFiltre ? 'secili' : ''}" data-f="${d}">${e}</button>`).join('')}</div>
+    ${liste.length ? `<div class="liste">${liste.map(d => {
+      const kapandi = d['Durum'] !== 'Bekliyor' || yereldeKapandi(d);
+      const durum = d['Durum'] === 'İptal' ? 'İptal edildi' : kapandi ? (d['Sonuç'] || 'Kontrol girildi') : 'Bekliyor';
+      return `<div class="satir davet" data-p="${kacis(d['Proje No'])}" data-a="${kacis(d['Assembly No'])}" data-t="${kacis(d['Kontrol Türü'])}">
+        <div class="govde"><div class="ana">${kacis(d['Assembly No'])} <span class="soluk">• ${kacis(d['Proje No'])}</span></div>
+          <div><b>${kacis(d['Kontrol Türü'])}</b></div>
+          <div class="alt">${kacis(d['Davet Eden'])} • ${kacis(d['Davet Zamanı'])}${d['Not'] ? ' • ' + kacis(d['Not']) : ''}</div>
+          ${kapandi && d['Kapatan'] ? `<div class="alt">${kacis(d['Kapatan'])} • ${kacis(d['Kapanma Zamanı'])}</div>` : ''}</div>
+        <div class="sag"><span class="sonuc ${kapandi ? durumSinif(d['Sonuç']) : 'r-beklemede'}">${kacis(durum)}</span>
+          ${!kapandi && (d['Benim'] === 'Evet' || ben.yonetici) ? `<button class="menu" data-iptal="${kacis(d['Davet ID'])}" aria-label="Daveti iptal et">✕</button>` : ''}</div></div>`;
+    }).join('')}</div>` : `<div class="bos">${davetFiltre === 'acik' ? 'Bekleyen kontrol daveti yok.' : 'Liste boş.'}</div>`}`;
+  ic.querySelectorAll('.cip').forEach(c => c.onclick = () => { davetFiltre = c.dataset.f; davetlerSayfasi(ic); });
+  const izin = ic.querySelector('#izin');
+  if (izin) izin.onclick = async () => { try { await Notification.requestPermission(); } catch (e) { } davetlerSayfasi(ic); };
+  ic.querySelectorAll('.satir.davet').forEach(s => s.onclick = e => {
+    if (e.target.dataset.iptal) return onay('Davet iptal edilsin mi?', `${s.dataset.a} • ${s.dataset.t}`, 'İptal et',
+      () => sunucuIslemi('Davet iptal edildi', () => islem('davetIptal', { davetId: e.target.dataset.iptal })));
+    formTur = turBul(s.dataset.t)?.ad || ''; git('i', s.dataset.p, s.dataset.a);
+  });
+}
 
 // ------------------------------------------------------------------ veri sorguları
 function projeListesi() {
@@ -290,6 +390,7 @@ function ciz() {
   if (sayfa === 'i' && a1 && a2) return imalatSayfasi(ic, a1, a2);
   if (sayfa === 'ayarlar') return ayarlarSayfasi(ic);
   if (sayfa === 'admin') return adminSayfasi(ic);
+  if (sayfa === 'davetler') return davetlerSayfasi(ic);
   return projelerSayfasi(ic);
 }
 
@@ -297,7 +398,9 @@ function ciz() {
 let projeArama = '';
 function projelerSayfasi(ic) {
   ustBaslik('Projeler', false);
-  eylemler([...(ben.yonetici ? [['⇪', 'Excel\'den imalat listesi yükle', () => excelPenceresi('')]] : []),
+  const davetSay = acikDavetler().length;
+  eylemler([['🔔' + (davetSay ? ' ' + davetSay : ''), 'Kontrol bekleyenler', () => git('davetler')],
+    ...(ben.yonetici ? [['⇪', 'Excel\'den imalat listesi yükle', () => excelPenceresi('')]] : []),
     ...(ben.admin ? [['🛡', 'Admin paneli', () => git('admin')]] : []),
     ['↻', 'Eşitle', () => senkronize()], ['⚙', 'Ayarlar', () => git('ayarlar')]]);
   if (ben.yonetici) fab('+ Proje', projeEklePenceresi);
@@ -468,6 +571,8 @@ function projeSayfasi(ic, projeNo) {
   if (ben.yonetici) fab('+ İmalat', () => imalatPenceresi(projeNo, null));
   const ara = imalatArama.toLocaleLowerCase('tr');
   const filtreler = [['', 'Tümü'], ['yok', 'Başlanmadı'], ['devam', 'Devam eden'], ['tamam', 'Tamamlanan'], ['sorun', 'Uygun Değil var']];
+  const acikDavetSay = new Map();
+  acikDavetler().filter(d => d['Proje No'] === projeNo).forEach(d => acikDavetSay.set(d['Assembly No'], (acikDavetSay.get(d['Assembly No']) || 0) + 1));
   const liste = imalatlar(projeNo).map(a => ({ a, i: ilerleme(a) })).filter(({ a, i }) =>
     (!ara || (a['Assembly No'] + ' ' + a['Tanım']).toLocaleLowerCase('tr').includes(ara)) &&
     ({ '': true, yok: !i.baslandi, devam: i.baslandi && !i.bitti, tamam: i.bitti, sorun: i.sorunlu })[imalatFiltre]);
@@ -476,6 +581,7 @@ function projeSayfasi(ic, projeNo) {
     ${liste.length ? `<div class="liste">${liste.map(({ a, i }) => `
       <div class="satir" data-a="${kacis(a['Assembly No'])}"><div class="govde"><div class="ana">${kacis(a['Assembly No'])}</div>
         <div class="alt">${[a['Tanım'], a['Adet'] && a['Adet'] + ' adet'].filter(Boolean).map(kacis).join(' • ') || '&nbsp;'}</div></div>
+        ${acikDavetSay.get(a['Assembly No']) ? `<span class="davet-rozet" title="Bekleyen kontrol daveti">🔔 ${acikDavetSay.get(a['Assembly No'])}</span>` : ''}
         <span class="ilerle ${ilerlemeSinif(i)}">${i.tamam}/${i.toplam}</span>
         ${ben.yonetici ? `<button class="menu" data-m="${kacis(a['Assembly No'])}" aria-label="Seçenekler">⋮</button>` : ''}</div>`).join('')}</div>`
       : '<div class="bos">Kayıt yok</div>'}`;
@@ -544,8 +650,10 @@ function imalatSayfasi(ic, projeNo, asmNo) {
     <div class="kart"><h3>Kontrol Adımları • ${tamam} / ${adimlar.length} uygun</h3>
       ${a['Gerekli Kontroller'] ? '' : '<div class="soluk">Gerekli adımlar belirlenmemiş; tümü listeleniyor.</div>'}
       ${adimlar.map((t, i) => { const s = son[t.ad]; return `<div class="adim" data-tur="${kacis(t.ad)}">
-        <div class="govde"><div>${i + 1}. ${kacis(t.ad)}</div><div class="soluk">${s ? tarihYaz(s['Kontrol Tarihi']) + ' • ' + kacis(s['Kontrol Eden'] || '-') : kacis(t.en)}</div></div>
+        <div class="govde"><div>${i + 1}. ${kacis(t.ad)}</div><div class="soluk">${s ? tarihYaz(s['Kontrol Tarihi']) + ' • ' + kacis(s['Kontrol Eden'] || '-') : kacis(t.en)}</div>
+          ${(() => { const d = davetBul(projeNo, asmNo, t.ad); return d ? `<div class="davet-rozet">🔔 Davet: ${kacis(d['Davet Eden'])} • ${kacis(d['Davet Zamanı'])}${d['Not'] ? ' • ' + kacis(d['Not']) : ''}</div>` : ''; })()}</div>
         <span class="sonuc ${durumSinif(s?.['Durum'])}">${kacis(s?.['Durum'] || 'Yapılmadı')}</span></div>`; }).join('')}
+      ${tamam < adimlar.length ? '<button class="dugme ikincil tam" id="davetEt" type="button">🔔 Kalite\'yi kontrole davet et</button>' : ''}
     </div>
 
     <div class="kart"><h3>Fotoğraflar <span class="soluk" id="fotoSayi"></span></h3>
@@ -578,6 +686,7 @@ function imalatSayfasi(ic, projeNo, asmNo) {
     ic.querySelector('#form').scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
   ic.querySelector('#tur').onchange = e => formTur = e.target.value;
+  ic.querySelector('#davetEt')?.addEventListener('click', () => davetPenceresi(projeNo, asmNo, formTur));
   let durum = DURUMLAR[0];
   ic.querySelectorAll('.durumlar .cip').forEach(c => c.onclick = () => {
     durum = c.dataset.d; ic.querySelectorAll('.durumlar .cip').forEach(x => x.classList.toggle('secili', x === c));
