@@ -3,7 +3,7 @@
  * Bağlantı bilgisi koda gömülü değildir; paylaşım linkiyle gelir ve telefonda saklanır. */
 'use strict';
 
-const SURUM = '1.2';
+const SURUM = '1.3';
 
 // ------------------------------------------------------------------ kontrol adımları
 const TURLER = [
@@ -113,8 +113,9 @@ async function istek(veriGovde) {
   return j;
 }
 const islem = (ad, alanlar) => istek(Object.assign({ islem: ad }, alanlar));
-async function oku_() {
-  const u = ayar.adres + '?anahtar=' + encodeURIComponent(ayar.anahtar) + '&cihaz=' + encodeURIComponent(ayar.cihaz);
+async function oku_(surum) {
+  const u = ayar.adres + '?anahtar=' + encodeURIComponent(ayar.anahtar) + '&cihaz=' + encodeURIComponent(ayar.cihaz) +
+    (ayar.ad ? '&ad=' + encodeURIComponent(ayar.ad) : '') + (surum ? '&surum=' + encodeURIComponent(surum) : '');
   const r = await fetch(u);
   if (!r.ok) throw new Error('Bağlantı hatası (' + r.status + ')');
   const j = await r.json();
@@ -163,6 +164,7 @@ async function fotoHazirla(dosya) {
 }
 
 // ------------------------------------------------------------------ senkronizasyon
+/** sessiz: arka plan eşitlemesi (sürüm aynıysa tablolar inmez); ↻ düğmesi her şeyi yeniden indirir */
 async function senkronize(sessiz) {
   if (!bagli() || senk.calisiyor) return;
   senk.calisiyor = true; senk.hata = null; ciz();
@@ -174,9 +176,6 @@ async function senkronize(sessiz) {
       const ids = new Set(gidecek.map(k => k['Kayıt ID']));
       bekleyen = bekleyen.filter(k => !ids.has(k['Kayıt ID'])); sakla('bekleyen', bekleyen);
     }
-    // 2) Kullanıcı kaydı / rol
-    const k = await islem('kayit', { ad: ayar.ad });
-    if (k.ben) { ben = k.ben; sakla('ben', ben); }
     // 3) Bekleyen fotoğrafları yükle (fotoğraf hatası veri eşitlemesini durdurmaz)
     try {
       for (const f of await bekleyenFotolar()) {
@@ -185,14 +184,21 @@ async function senkronize(sessiz) {
         fotoOnbellek.delete(f.projeNo + '|' + f.assemblyNo);
       }
     } catch (e) { console.warn('Fotoğraf yüklenemedi, sonra tekrar denenecek:', e); }
-    // 4) Güncel verileri al
-    const j = await oku_();
-    veri = {
-      assemblyler: nesneler(j.assemblyler), kontroller: nesneler(j.kontroller), projeler: nesneler(j.projeler),
-      kullanicilar: j.kullanicilar ? nesneler(j.kullanicilar) : null, davetler: nesneler(j.davetler), zaman: simdi()
-    };
-    sakla('veri', veri);
-    davetBildir();
+    // 4) Güncel verileri al (sürüm aynıysa sunucu "değişmedi" der; 10 dakikada bir tam okunur)
+    const tam = !sessiz || !veri.surum || Date.now() - (veri.tamZaman || 0) > 600000;
+    const j = await oku_(tam ? '' : veri.surum);
+    if (j.ben) { ben = j.ben; sakla('ben', ben); }
+    if (j.degismedi) { veri.zaman = simdi(); sakla('veri', veri); }
+    else {
+      veri = {
+        assemblyler: nesneler(j.assemblyler), kontroller: nesneler(j.kontroller), projeler: nesneler(j.projeler),
+        kullanicilar: j.kullanicilar ? nesneler(j.kullanicilar) : null, davetler: nesneler(j.davetler), zaman: simdi(),
+        surum: j.surum || '', tamZaman: Date.now()
+      };
+      sakla('veri', veri);
+      davetBildir();
+    }
+    pushYenile();
   } catch (e) {
     senk.hata = e.message || String(e);
     if (!sessiz) bildir('Eşitleme olmadı: ' + senk.hata, 4000);
@@ -203,7 +209,7 @@ async function senkronize(sessiz) {
 window.addEventListener('online', () => senkronize(true));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) senkronize(true); });
 // Uygulama açıkken 2 dakikada bir yeni davet / kontrol var mı bakılır
-setInterval(() => { if (!document.hidden && navigator.onLine) senkronize(true); }, 120000);
+setInterval(() => { if (!document.hidden && navigator.onLine) senkronize(true); }, 60000);
 
 // ------------------------------------------------------------------ kontrol davetleri
 /** Telefonda girilmiş ama henüz gönderilmemiş sonuçlu kontrol daveti fiilen kapatır */
@@ -213,6 +219,57 @@ const acikDavetler = () => (veri.davetler || []).filter(d => d['Durum'] === 'Bek
   .sort((x, y) => (x['Davet Zamanı'] || '').localeCompare(y['Davet Zamanı'] || ''));
 const davetBul = (p, a, turAd) => acikDavetler().find(d => d['Proje No'] === p && d['Assembly No'] === a && turBul(d['Kontrol Türü'])?.ad === turAd);
 const kaliteMi = () => ben.rol === 'Kalite';
+/** Rol yetkileri: Kalite kontrol girer, İmalatçı davet eder, Admin ikisini de yapar */
+const yetki = () => ({ kontrol: ben.admin || ben.rol === 'Kalite', davet: ben.admin || ben.rol === 'İmalatçı', rolYok: !ben.admin && !ben.rol });
+const rolRozeti = () => ben.rol === 'Kalite' ? '<span class="rol">KALİTE</span>' : ben.rol === 'İmalatçı' ? '<span class="rol imalatci">İMALATÇI</span>'
+  : ben.admin ? '<span class="rol">ADMİN</span>' : '<span class="rol yok">ROL YOK</span>';
+
+// ------------------------------------------------------------------ anlık bildirim (Firebase Cloud Messaging)
+const FIREBASE = {
+  apiKey: 'AIzaSyDdh4C-F6eAkvGaqclD1Kx2R2E8Gs3tLD8', authDomain: 'imalat-kontrol.firebaseapp.com', projectId: 'imalat-kontrol',
+  storageBucket: 'imalat-kontrol.firebasestorage.app', messagingSenderId: '201296994690', appId: '1:201296994690:web:4cd2e28cebc323b7556f9b'
+};
+const VAPID = 'BPsFFu_j1QsUBFBwrx0X7nAH8I-8aE_IBYWnBpIAmAd9eUOxFL6CMSJQrDhoV2dAjroPcmHlWnZoKKWrmOfxFLw';
+const pushDestek = () => 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window;
+const anaEkranda = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const iPhone = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
+const pushAktif = () => !!ayar.pushImza && Notification?.permission === 'granted';
+let firebaseYukleniyor = null;
+function betik(src) { return new Promise((ok, red) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = red; document.head.appendChild(s); }); }
+async function mesajlasma() {
+  firebaseYukleniyor ||= (async () => {
+    await betik('https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js');
+    await betik('https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js');
+    if (!firebase.apps.length) firebase.initializeApp(FIREBASE);
+    const m = firebase.messaging();
+    // Uygulama açıkken gelen bildirim: ekranda göster ve verileri tazele
+    m.onMessage(p => { bildir('🔔 ' + (p.notification?.title || 'Bildirim') + (p.notification?.body ? ': ' + p.notification.body : ''), 6000); senkronize(true); });
+    return m;
+  })().catch(e => { firebaseYukleniyor = null; throw e; });
+  return firebaseYukleniyor;
+}
+/** Kullanıcı düğmeye basınca: izin ister, anahtarı alır, sunucuya kaydeder */
+async function bildirimleriAc() {
+  if (!pushDestek()) throw new Error(iPhone() ? 'iPhone\'da bildirim için uygulamayı ana ekrana ekleyip oradan açın (iOS 16.4 ve üstü)' : 'Bu tarayıcı bildirimleri desteklemiyor');
+  if (iPhone() && !anaEkranda()) throw new Error('Önce Safari\'de Paylaş › Ana Ekrana Ekle deyin, sonra uygulamayı ana ekrandan açıp tekrar deneyin');
+  const izin = await Notification.requestPermission();
+  if (izin !== 'granted') throw new Error('Bildirim izni verilmedi (telefon ayarlarından açabilirsiniz)');
+  await tokenKaydet(true);
+}
+async function tokenKaydet(zorla) {
+  const m = await mesajlasma();
+  const kayit = await navigator.serviceWorker.ready;
+  const token = await m.getToken({ vapidKey: VAPID, serviceWorkerRegistration: kayit });
+  if (!token) throw new Error('Bildirim anahtarı alınamadı');
+  const imza = token + '|' + ayar.cihaz + '|' + ayar.adres;
+  if (!zorla && ayar.pushImza === imza) return;
+  await islem('tokenKaydet', { token, platform: iPhone() ? 'iphone' : 'web', ad: ayar.ad });
+  ayar.pushImza = imza; sakla('ayar', ayar);
+}
+/** İzin önceden verilmişse anahtarı sessizce tazeler */
+function pushYenile() {
+  if (pushDestek() && Notification.permission === 'granted' && bagli()) tokenKaydet(false).catch(e => console.warn('Bildirim anahtarı:', e));
+}
 
 /** Yeni gelen davetler: Kalite rolündekilere uygulama içi + (izin varsa) sistem bildirimi */
 function davetBildir() {
@@ -221,12 +278,12 @@ function davetBildir() {
   const gorulen = new Set(gorulenDavet || []);
   const yeni = acik.filter(d => !gorulen.has(d['Davet ID']) && d['Benim'] !== 'Evet');
   gorulenDavet = acik.map(d => d['Davet ID']); sakla('gorulenDavet', gorulenDavet);
-  if (ilk || !yeni.length || !kaliteMi()) return;
+  if (ilk || !yeni.length || !(kaliteMi() || ben.admin)) return;
   const baslik = yeni.length === 1 ? 'Kontrol daveti' : yeni.length + ' yeni kontrol daveti';
   const metin = yeni.slice(0, 3).map(d => `${d['Proje No']} / ${d['Assembly No']} • ${d['Kontrol Türü']} (${d['Davet Eden']})`).join('\n');
   bildir('🔔 ' + baslik + ': ' + metin.split('\n')[0], 6000);
   try {
-    if ('Notification' in window && Notification.permission === 'granted') {
+    if (!pushAktif() && 'Notification' in window && Notification.permission === 'granted') {
       const n = new Notification(baslik, { body: metin, icon: 'icons/icon-192.png', tag: 'davet' });
       n.onclick = () => { window.focus(); git('davetler'); n.close(); };
     }
@@ -265,8 +322,9 @@ function davetPenceresi(projeNo, asmNo, secili) {
     });
 }
 
-let davetFiltre = 'acik';
+let davetFiltre = null;
 function davetlerSayfasi(ic) {
+  davetFiltre ||= (ben.rol === 'İmalatçı' && !ben.admin) ? 'benim' : 'acik';
   ustBaslik('Kontrol Bekleyenler', true);
   eylemler([['↻', 'Eşitle', () => senkronize()]]);
   const tum = veri.davetler || [];
@@ -275,9 +333,9 @@ function davetlerSayfasi(ic) {
   const liste = davetFiltre === 'acik' ? acik
     : davetFiltre === 'benim' ? tum.filter(d => d['Benim'] === 'Evet').slice().reverse()
       : tum.filter(d => d['Durum'] !== 'Bekliyor' || yereldeKapandi(d)).sort((x, y) => (y['Kapanma Zamanı'] || '').localeCompare(x['Kapanma Zamanı'] || ''));
-  const bildirimDugmesi = 'Notification' in window && Notification.permission === 'default' && kaliteMi();
+  const bildirimDugmesi = pushDestek() && Notification.permission === 'default' && !yetki().rolYok;
   ic.innerHTML = `
-    ${bildirimDugmesi ? '<button class="dugme ikincil tam" id="izin" type="button">🔔 Bildirimlere izin ver (uygulama açıkken)</button>' : ''}
+    ${bildirimDugmesi ? '<button class="dugme sari tam" id="izin" type="button" style="margin:0 0 12px">🔔 Telefona bildirim gelsin</button>' : ''}
     <div class="cipler">${filtreler.map(([d, e]) => `<button class="cip ${d === davetFiltre ? 'secili' : ''}" data-f="${d}">${e}</button>`).join('')}</div>
     ${liste.length ? `<div class="liste">${liste.map(d => {
       const kapandi = d['Durum'] !== 'Bekliyor' || yereldeKapandi(d);
@@ -292,7 +350,7 @@ function davetlerSayfasi(ic) {
     }).join('')}</div>` : `<div class="bos">${davetFiltre === 'acik' ? 'Bekleyen kontrol daveti yok.' : 'Liste boş.'}</div>`}`;
   ic.querySelectorAll('.cip').forEach(c => c.onclick = () => { davetFiltre = c.dataset.f; davetlerSayfasi(ic); });
   const izin = ic.querySelector('#izin');
-  if (izin) izin.onclick = async () => { try { await Notification.requestPermission(); } catch (e) { } davetlerSayfasi(ic); };
+  if (izin) izin.onclick = () => bildirimleriAc().then(() => bildir('Bildirimler açıldı ✔')).catch(e => bildir(e.message, 6000)).finally(() => davetlerSayfasi(ic));
   ic.querySelectorAll('.satir.davet').forEach(s => s.onclick = e => {
     if (e.target.dataset.iptal) return onay('Davet iptal edilsin mi?', `${s.dataset.a} • ${s.dataset.t}`, 'İptal et',
       () => sunucuIslemi('Davet iptal edildi', () => islem('davetIptal', { davetId: e.target.dataset.iptal })));
@@ -397,7 +455,7 @@ function ciz() {
 // ------------------------------------------------------------------ Projeler
 let projeArama = '';
 function projelerSayfasi(ic) {
-  ustBaslik('Projeler', false);
+  ustBaslik('İmalat Kontrol', false);
   const davetSay = acikDavetler().length;
   eylemler([['🔔' + (davetSay ? ' ' + davetSay : ''), 'Kontrol bekleyenler', () => git('davetler')],
     ...(ben.yonetici ? [['⇪', 'Excel\'den imalat listesi yükle', () => excelPenceresi('')]] : []),
@@ -406,16 +464,35 @@ function projelerSayfasi(ic) {
   if (ben.yonetici) fab('+ Proje', projeEklePenceresi);
   const ara = projeArama.toLocaleLowerCase('tr');
   const liste = projeListesi().filter(p => !ara || (p.no + ' ' + p.ad).toLocaleLowerCase('tr').includes(ara));
-  ic.innerHTML = `<input class="ara" id="ara" placeholder="Proje no veya adı ara" value="${kacis(projeArama)}">
-    ${liste.length ? `<div class="liste">${liste.map(p => {
+  const y = yetki(), acik = acikDavetler(), benim = acik.filter(d => d['Benim'] === 'Evet').length;
+  const [ozBaslik, ozAlt] = y.rolYok ? ['Rolünüz henüz atanmadı', 'Yöneticiden İmalatçı veya Kalite rolü isteyin. Şimdilik listeleri görebilirsiniz.']
+    : (ben.rol === 'Kalite' || (ben.admin && ben.rol !== 'İmalatçı'))
+      ? [acik.length ? `${acik.length} kontrol sizi bekliyor` : 'Bekleyen kontrol yok',
+         acik[0] ? `En eski: ${acik[0]['Assembly No']} • ${acik[0]['Kontrol Türü']} (${acik[0]['Davet Eden']})` : 'İmalatçılar davet edince burada görünür']
+      : [benim ? `${benim} davetiniz Kalite'yi bekliyor` : 'Bekleyen davetiniz yok', 'İmalat hazır olunca imalatı açıp "Kalite\'yi davet et" deyin'];
+  const pushOner = bagli() && !y.rolYok && pushDestek() && Notification.permission === 'default';
+  ic.innerHTML = `
+    <div class="hero"><div class="ust"><div class="selam">${ayar.ad ? 'Merhaba, ' + kacis(ayar.ad.split(' ')[0]) : 'Hoş geldiniz'}</div>${rolRozeti()}</div>
+      <div class="ozet ${y.rolYok ? 'pasif' : ''}" id="ozet"><div class="buyuk">${y.rolYok ? 'ℹ️' : '🔔'}</div>
+        <div style="flex:1"><b>${kacis(ozBaslik)}</b><div class="kucuk">${kacis(ozAlt)}</div></div>${y.rolYok ? '' : '<div class="buyuk">›</div>'}</div>
+      ${pushOner ? '<button class="dugme tam" id="pushAc" type="button" style="margin-top:10px;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.45)">🔔 Telefona bildirim gelsin</button>' : ''}</div>
+    <input class="ara" id="ara" placeholder="Proje no veya adı ara" value="${kacis(projeArama)}">
+    ${liste.length ? liste.map(p => {
       const im = imalatlar(p.no); const bitti = im.filter(a => ilerleme(a).bitti).length;
-      return `<div class="satir" data-p="${kacis(p.no)}"><div class="govde"><div class="ana">${kacis(p.no)}</div>
-        <div class="alt">${p.ad ? kacis(p.ad) + ' • ' : ''}${im.length} imalat • ${bitti} tamamlandı</div></div>
-        ${ben.yonetici ? `<button class="menu" data-sil="${kacis(p.no)}" aria-label="Seçenekler">⋮</button>` : '›'}</div>`;
-    }).join('')}</div>` : `<div class="bos">${bagli() ? (projeArama ? 'Eşleşen proje yok.' : 'Henüz proje yok.') : 'Önce Ayarlar\'dan bağlantıyı kurun.'}</div>`}`;
+      const dv = acik.filter(d => d['Proje No'] === p.no).length;
+      const oran = im.length ? Math.round(100 * bitti / im.length) : 0;
+      return `<div class="proje-kart" data-p="${kacis(p.no)}"><div class="serit"></div><div class="ic">
+        <div class="no">${kacis(p.no)}${dv ? `<span class="mini-rozet">🔔 ${dv}</span>` : ''}</div>
+        ${p.ad ? `<div class="ad">${kacis(p.ad)}</div>` : ''}
+        <div class="cubuk"><i style="width:${oran}%"></i></div>
+        <div class="soluk" style="margin-top:4px">${im.length} imalat • ${bitti} tamamlandı</div></div>
+        ${ben.yonetici ? `<button class="menu" data-sil="${kacis(p.no)}" aria-label="Seçenekler">⋮</button>` : '<div class="ok">›</div>'}</div>`;
+    }).join('') : `<div class="bos">${bagli() ? (projeArama ? 'Eşleşen proje yok.' : 'Henüz proje yok.') : 'Önce Ayarlar\'dan bağlantıyı kurun.'}</div>`}`;
+  if (!y.rolYok) ic.querySelector('#ozet').onclick = () => git('davetler');
+  ic.querySelector('#pushAc')?.addEventListener('click', () => bildirimleriAc().then(() => { bildir('Bildirimler açıldı ✔'); ciz(); }).catch(e => bildir(e.message, 6000)));
   const a = ic.querySelector('#ara');
   a.oninput = () => { projeArama = a.value; const pos = a.selectionStart; projelerSayfasi(ic); const y = ic.querySelector('#ara'); y.focus(); y.setSelectionRange(pos, pos); };
-  ic.querySelectorAll('.satir').forEach(s => s.onclick = e => {
+  ic.querySelectorAll('.proje-kart').forEach(s => s.onclick = e => {
     if (e.target.dataset.sil) return onay(`${e.target.dataset.sil} silinsin mi?`,
       'Proje ve tüm imalat listesi E-Tablo\'dan silinir. Daha önce girilmiş kontrol kayıtları Kontroller sayfasında kalır.', 'Sil',
       () => sunucuIslemi(e.target.dataset.sil + ' silindi', () => islem('projeSil', { projeNo: e.target.dataset.sil })));
@@ -641,10 +718,11 @@ function imalatSayfasi(ic, projeNo, asmNo) {
   if (!formTur || !TURLER.some(t => t.ad === formTur))
     formTur = (adimlar.find(t => son[t.ad]?.['Durum'] !== 'Uygun') || adimlar[0]).ad;
   const tamam = adimlar.filter(t => son[t.ad]?.['Durum'] === 'Uygun').length;
+  const y = yetki();
   const digerleri = TURLER.filter(t => !adimlar.includes(t));
 
   ic.innerHTML = `
-    <div class="kart"><div class="soluk">Proje ${kacis(projeNo)}</div><h2>${kacis(asmNo)}</h2>
+    <div class="kart imalat-baslik"><div class="soluk">Proje ${kacis(projeNo)}</div><h2>${kacis(asmNo)}</h2>
       ${a['Tanım'] ? `<div>${kacis(a['Tanım'])}</div>` : ''}${a['Adet'] ? `<div class="soluk">Adet: ${kacis(a['Adet'])}</div>` : ''}</div>
 
     <div class="kart"><h3>Kontrol Adımları • ${tamam} / ${adimlar.length} uygun</h3>
@@ -653,14 +731,16 @@ function imalatSayfasi(ic, projeNo, asmNo) {
         <div class="govde"><div>${i + 1}. ${kacis(t.ad)}</div><div class="soluk">${s ? tarihYaz(s['Kontrol Tarihi']) + ' • ' + kacis(s['Kontrol Eden'] || '-') : kacis(t.en)}</div>
           ${(() => { const d = davetBul(projeNo, asmNo, t.ad); return d ? `<div class="davet-rozet">🔔 Davet: ${kacis(d['Davet Eden'])} • ${kacis(d['Davet Zamanı'])}${d['Not'] ? ' • ' + kacis(d['Not']) : ''}</div>` : ''; })()}</div>
         <span class="sonuc ${durumSinif(s?.['Durum'])}">${kacis(s?.['Durum'] || 'Yapılmadı')}</span></div>`; }).join('')}
-      ${tamam < adimlar.length ? '<button class="dugme ikincil tam" id="davetEt" type="button">🔔 Kalite\'yi kontrole davet et</button>' : ''}
+      ${y.davet && tamam < adimlar.length ? '<button class="dugme sari tam" id="davetEt" type="button">🔔 Kalite\'yi kontrole davet et</button>' : ''}
     </div>
 
     <div class="kart"><h3>Fotoğraflar <span class="soluk" id="fotoSayi"></span></h3>
       <label class="dugme ikincil">📷 Fotoğraf çek / seç<input type="file" accept="image/*" capture="environment" multiple hidden id="fotoGirdi"></label>
       <div class="fotolar" id="fotolar"></div></div>
 
-    <div class="kart" id="form"><h3>Yeni Kontrol</h3>
+    ${y.kontrol ? '' : `<div class="bilgi-kutu" style="margin-bottom:12px">${y.rolYok ? 'Rolünüz atanmadığı için kontrol giremez ve davet edemezsiniz. Yöneticiden rol isteyin.'
+      : 'Kontrol kayıtlarını Kalite girer. İmalat hazırsa yukarıdan Kalite\'yi davet edin; kontrol girilince size bildirim gelir.'}</div>`}
+    <div class="kart" id="form" ${y.kontrol ? '' : 'hidden'}><h3>Yeni Kontrol</h3>
       <label class="alan">Kontrol türü</label>
       <select class="girdi" id="tur">${adimlar.map(t => `<option ${t.ad === formTur ? 'selected' : ''}>${kacis(t.ad)}</option>`).join('')}
         ${digerleri.length ? `<optgroup label="Gerekli olmayanlar">${digerleri.map(t => `<option ${t.ad === formTur ? 'selected' : ''}>${kacis(t.ad)}</option>`).join('')}</optgroup>` : ''}</select>
@@ -682,6 +762,7 @@ function imalatSayfasi(ic, projeNo, asmNo) {
 
   // adım seçimi → form
   ic.querySelectorAll('.adim').forEach(x => x.onclick = () => {
+    if (!y.kontrol) return;
     formTur = x.dataset.tur; ic.querySelector('#tur').value = formTur;
     ic.querySelector('#form').scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
@@ -761,6 +842,13 @@ function ayarlarSayfasi(ic) {
       ${ben.admin ? '' : `<label class="alan">Admin PIN</label><input class="girdi" id="pin" type="password" inputmode="numeric">
         <button class="dugme ikincil tam" id="admin" type="button">Admin girişi</button>`}
       <button class="dugme tam" id="kaydet" type="button">Kaydet</button></div>
+    <div class="kart"><h3>Bildirimler</h3>
+      <div class="soluk">${ben.rol === 'Kalite' || ben.admin ? 'İmalatçı bir kontrol için davet edince telefonunuza anında bildirim gelir.'
+        : ben.rol === 'İmalatçı' ? 'Davet ettiğiniz kontrol Kalite tarafından girilince bildirim gelir.' : 'Rolünüz atanınca bildirimler başlar.'}
+        ${!pushDestek() ? '<br><b>Bu tarayıcı bildirim desteklemiyor.</b>' + (iPhone() ? ' iPhone\'da uygulamayı ana ekrana ekleyip oradan açın.' : '')
+          : Notification.permission === 'granted' ? (ayar.pushImza ? '<br>✔ Bu cihaz kayıtlı.' : '<br>Kaydediliyor…') : Notification.permission === 'denied' ? '<br><b>Bildirim izni kapalı</b> (telefon ayarlarından açın).' : ''}</div>
+      ${pushDestek() && Notification.permission !== 'granted' ? '<button class="dugme sari tam" id="pushAc" type="button">🔔 Bildirimleri aç</button>' : ''}
+      <button class="dugme ikincil tam" id="pushTest" type="button">Test bildirimi gönder</button></div>
     <div class="kart"><h3>Bağlantı</h3>
       <div class="soluk">${bagli() ? 'Bağlı ✓' : 'Bağlı değil'}${veri.zaman ? ' • son eşitleme: ' + kacis(veri.zaman) : ''}</div>
       <label class="alan">Bağlantı linkini yapıştırın</label>
@@ -772,6 +860,11 @@ function ayarlarSayfasi(ic) {
       Ana ekrana ekledikten sonra uygulamayı oradan açın.</div>
       <div class="soluk" style="margin-top:8px">Sürüm ${SURUM} • Cihaz ${kacis(ayar.cihaz.slice(0, 8))}</div></div>`;
   ic.querySelector('#kaydet').onclick = () => { ayar.ad = ic.querySelector('#ad').value.trim(); sakla('ayar', ayar); bildir('Kaydedildi'); senkronize(true); };
+  ic.querySelector('#pushAc')?.addEventListener('click', () => bildirimleriAc().then(() => { bildir('Bildirimler açıldı ✔'); ayarlarSayfasi(ic); }).catch(e => bildir(e.message, 6000)));
+  ic.querySelector('#pushTest').onclick = () => sunucuIslemi('Test bildirimi gönderildi; birkaç saniye içinde gelmeli', async () => {
+    if (pushDestek() && Notification.permission === 'granted') await tokenKaydet(true);
+    await islem('bildirimTest', {});
+  });
   const adm = ic.querySelector('#admin');
   if (adm) adm.onclick = () => {
     const pin = ic.querySelector('#pin').value.trim(); if (!pin) return;
