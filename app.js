@@ -3,7 +3,7 @@
  * Bağlantı bilgisi koda gömülü değildir; paylaşım linkiyle gelir ve telefonda saklanır. */
 'use strict';
 
-const SURUM = '1.0';
+const SURUM = '1.1';
 
 // ------------------------------------------------------------------ kontrol adımları
 const TURLER = [
@@ -297,7 +297,8 @@ function ciz() {
 let projeArama = '';
 function projelerSayfasi(ic) {
   ustBaslik('Projeler', false);
-  eylemler([...(ben.admin ? [['🛡', 'Admin paneli', () => git('admin')]] : []),
+  eylemler([...(ben.yonetici ? [['⇪', 'Excel\'den imalat listesi yükle', () => excelPenceresi('')]] : []),
+    ...(ben.admin ? [['🛡', 'Admin paneli', () => git('admin')]] : []),
     ['↻', 'Eşitle', () => senkronize()], ['⚙', 'Ayarlar', () => git('ayarlar')]]);
   if (ben.yonetici) fab('+ Proje', projeEklePenceresi);
   const ara = projeArama.toLocaleLowerCase('tr');
@@ -329,11 +330,141 @@ function projeEklePenceresi() {
     });
 }
 
+// ------------------------------------------------------------------ Excel'den toplu yükleme
+const SABLON = 'sablon/Imalat_Listesi_Sablonu.xlsx';
+let xlsxYukleniyor = null;
+function xlsxKutuphanesi() {
+  if (window.XLSX) return Promise.resolve();
+  return xlsxYukleniyor ||= new Promise((ok, red) => {
+    const s = document.createElement('script');
+    s.src = 'lib/xlsx.full.min.js';
+    s.onload = ok; s.onerror = () => { xlsxYukleniyor = null; red(new Error('Excel okuyucu yüklenemedi (internet?)')); };
+    document.head.appendChild(s);
+  });
+}
+const basNorm = s => String(s ?? '').toLocaleLowerCase('tr').replace(/̇/g, '').replace(/ı/g, 'i')
+  .replace(/[._:]/g, ' ').replace(/\s+/g, ' ').trim();
+const SUTUNLAR = {
+  proje: ['proje no', 'proje', 'project no', 'project'],
+  projeAdi: ['proje adi', 'project name'],
+  assembly: ['assembly no', 'assembly', 'assy no', 'assy', 'imalat no', 'poz no', 'parca no', 'mark no'],
+  tanim: ['tanim', 'aciklama', 'description', 'desc'],
+  adet: ['adet', 'miktar', 'qty', 'quantity', 'pcs'],
+  gerekli: ['gerekli kontroller', 'kontroller', 'gerekli kontrol adimlari']
+};
+const isaretli = v => { const t = basNorm(v); return !!t && !['0', 'hayir', 'yok', '-', 'no', 'false', 'h'].includes(t); };
+const tarihGibi = v => /^\d{1,2}[./]\d{1,2}[./]\d{2,4}$/.test(v) || /^[a-zçğıöşü]{3}-\d{2}$/i.test(v);
+
+/** Excel çalışma kitabından imalat satırlarını çıkarır */
+function excelCoz(wb, varsayilanProje, varsayilanAd) {
+  const adaylar = [...wb.SheetNames].sort((a, b) => (b === 'İmalat Listesi') - (a === 'İmalat Listesi'));
+  for (const ad of adaylar) {
+    const t = XLSX.utils.sheet_to_json(wb.Sheets[ad], { header: 1, raw: false, defval: '' });
+    const bi = t.slice(0, 25).findIndex(r => r.some(h => SUTUNLAR.assembly.includes(basNorm(h))));
+    if (bi < 0) continue;
+    const bas = t[bi].map(basNorm), kol = {};
+    for (const [k, adlar] of Object.entries(SUTUNLAR)) { const i = bas.findIndex(h => adlar.includes(h)); if (i >= 0) kol[k] = i; }
+    const adimKol = t[bi].map((h, i) => [turBul(h), i]).filter(([tr]) => tr);
+    const satirlar = [], uyarilar = [];
+    let proje = varsayilanProje, projeAdi = varsayilanAd;
+    t.slice(bi + 1).forEach((r, n) => {
+      const h = k => kol[k] === undefined ? '' : String(r[kol[k]] ?? '').trim();
+      if (!r.some(x => String(x).trim())) return;
+      if (h('proje') && h('proje') !== proje) { proje = h('proje'); projeAdi = h('projeAdi'); }
+      else if (h('projeAdi')) projeAdi = h('projeAdi');
+      const asm = h('assembly'), excelSatir = bi + n + 2;
+      if (!asm) return uyarilar.push(`${excelSatir}. satırda Assembly No boş, atlandı`);
+      if (!proje) return uyarilar.push(`${excelSatir}. satırda Proje No yok, atlandı`);
+      if (tarihGibi(proje) || tarihGibi(asm)) uyarilar.push(`${excelSatir}. satır: "${tarihGibi(proje) ? proje : asm}" Excel'de tarihe dönmüş olabilir`);
+      const secili = adimKol.filter(([, i]) => isaretli(r[i])).map(([tr]) => tr);
+      satirlar.push({ projeNo: proje, projeAdi, assemblyNo: asm, tanim: h('tanim'), adet: h('adet'),
+        gerekli: secili.length ? kodlar(secili) : (h('gerekli') ? kodlar(gerekliler(h('gerekli'))) : '') });
+    });
+    return { sayfa: ad, satirlar, uyarilar, adimSutunu: adimKol.length };
+  }
+  throw new Error('"Assembly No" başlıklı bir sütun bulunamadı. Şablonu kullanın.');
+}
+
+function excelPenceresi(projeNo) {
+  const proje = projeNo ? projeListesi().find(p => p.no === projeNo) : null;
+  pencere(`<h2>Excel'den imalat listesi</h2>
+    <p class="aciklama">Listeyi <a href="${SABLON}" download>şablon Excel dosyasına</a> yapıştırıp kaydedin, sonra buradan seçin.
+      Birden çok proje olabilir; sistemde olmayan proje otomatik açılır. Hiçbir şey silinmez.</p>
+    <label class="alan">Excel'de Proje No sütunu yoksa kullanılacak proje</label>
+    <input class="girdi" id="vp" placeholder="ör. 4590-03" value="${kacis(projeNo)}">
+    <input class="girdi" id="va" placeholder="Proje adı (yeni projeyse)" value="${kacis(proje?.ad || '')}">
+    <label class="alan">Excel dosyası</label>
+    <input class="girdi" id="dosya" type="file" accept=".xlsx,.xlsm,.xls,.csv">
+    <div id="onizleme"></div>
+    <div class="pencere-dugmeler"><button class="dugme ikincil" value="iptal">Kapat</button>
+      <button class="dugme" type="button" id="yukle" disabled>Yükle</button></div>`,
+    (k, kapat) => {
+      let sonuc = null;
+      const oku_ = async () => {
+        const f = k.querySelector('#dosya').files[0]; if (!f) return;
+        const on = k.querySelector('#onizleme'); on.innerHTML = '<p class="aciklama">Okunuyor…</p>';
+        k.querySelector('#yukle').disabled = true;
+        try {
+          await xlsxKutuphanesi();
+          const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+          sonuc = excelCoz(wb, k.querySelector('#vp').value.trim(), k.querySelector('#va').value.trim());
+          const gruplar = {};
+          sonuc.satirlar.forEach(s => (gruplar[s.projeNo] ||= []).push(s));
+          const mevcutSay = Object.entries(gruplar).reduce((t, [p, l]) => t + l.filter(s => imalatBul(p, s.assemblyNo)).length, 0);
+          on.innerHTML = sonuc.satirlar.length ? `
+            <div class="onizleme-ozet">${Object.entries(gruplar).map(([p, l]) => {
+              const var_ = projeListesi().some(x => x.no === p), mev = l.filter(s => imalatBul(p, s.assemblyNo)).length;
+              return `<div><b>${kacis(p)}</b> ${kacis(l[0].projeAdi || projeListesi().find(x => x.no === p)?.ad || '')}
+                ${var_ ? '' : '<span class="etiket">yeni proje</span>'} — ${l.length} imalat${mev ? ` (${mev} tanesi zaten var)` : ''}</div>`;
+            }).join('')}</div>
+            <div class="onizleme-tablo"><table><tr><th>Proje</th><th>Assembly</th><th>Tanım</th><th>Adet</th><th>Adımlar</th></tr>
+              ${sonuc.satirlar.slice(0, 8).map(s => `<tr><td>${kacis(s.projeNo)}</td><td>${kacis(s.assemblyNo)}</td><td>${kacis(s.tanim)}</td>
+                <td>${kacis(s.adet)}</td><td>${kacis(s.gerekli || 'Tümü')}</td></tr>`).join('')}</table>
+              ${sonuc.satirlar.length > 8 ? `<p class="aciklama">… ve ${sonuc.satirlar.length - 8} satır daha</p>` : ''}</div>
+            ${mevcutSay ? `<label class="alan">Sistemde zaten olan ${mevcutSay} imalat</label>
+              <select class="girdi" id="mevcut"><option value="atla">Atla (dokunma)</option>
+              <option value="guncelle">Güncelle (tanım, adet, kontrol adımları Excel'deki gibi olsun)</option></select>` : ''}
+            ${sonuc.uyarilar.length ? `<div class="uyari">${sonuc.uyarilar.slice(0, 6).map(kacis).join('<br>')}
+              ${sonuc.uyarilar.length > 6 ? `<br>… ${sonuc.uyarilar.length - 6} uyarı daha` : ''}</div>` : ''}`
+            : `<div class="uyari">Yüklenecek satır bulunamadı.${sonuc.uyarilar.length ? '<br>' + sonuc.uyarilar.slice(0, 6).map(kacis).join('<br>') : ''}</div>`;
+          const d = k.querySelector('#yukle'); d.disabled = !sonuc.satirlar.length; d.textContent = `Yükle (${sonuc.satirlar.length} imalat)`;
+        } catch (e) { on.innerHTML = `<div class="uyari">${kacis(e.message)}</div>`; sonuc = null; }
+      };
+      k.querySelector('#dosya').onchange = oku_;
+      k.querySelector('#vp').onchange = k.querySelector('#va').onchange = oku_;
+      k.querySelector('#yukle').onclick = async () => {
+        if (!sonuc?.satirlar.length) return;
+        if (!navigator.onLine) return bildir('Bu işlem için internet gerekli');
+        const mevcut = k.querySelector('#mevcut')?.value || 'atla';
+        const d = k.querySelector('#yukle'); d.disabled = true;
+        const top = { eklenen: 0, guncellenen: 0, atlanan: 0, yeniProje: [], hatalar: [] };
+        try {
+          for (let i = 0; i < sonuc.satirlar.length; i += 300) {
+            d.textContent = `Yükleniyor… ${i}/${sonuc.satirlar.length}`;
+            const r = await islem('topluEkle', { satirlar: sonuc.satirlar.slice(i, i + 300), mevcut });
+            for (const x of ['eklenen', 'guncellenen', 'atlanan']) top[x] += r[x] || 0;
+            top.yeniProje.push(...(r.yeniProje || [])); top.hatalar.push(...(r.hatalar || []));
+          }
+          kapat();
+          bildir(`${top.eklenen} imalat eklendi` + (top.guncellenen ? `, ${top.guncellenen} güncellendi` : '') +
+            (top.atlanan ? `, ${top.atlanan} atlandı` : '') + (top.yeniProje.length ? ` • yeni proje: ${top.yeniProje.join(', ')}` : ''), 6000);
+          await senkronize(true);
+          const tekProje = [...new Set(sonuc.satirlar.map(s => s.projeNo))];
+          if (tekProje.length === 1) git('p', tekProje[0]); else ciz();
+        } catch (e) {
+          d.disabled = false; d.textContent = 'Tekrar dene';
+          bildir('Olmadı: ' + e.message + (top.eklenen ? ` (${top.eklenen} imalat eklenmişti; tekrar denerseniz onlar atlanır)` : ''), 7000);
+        }
+      };
+    });
+}
+
 // ------------------------------------------------------------------ İmalatlar (proje içi)
 let imalatArama = '', imalatFiltre = '';
 function projeSayfasi(ic, projeNo) {
   ustBaslik('Proje ' + projeNo, true);
-  eylemler([['↻', 'Eşitle', () => senkronize()]]);
+  eylemler([...(ben.yonetici ? [['⇪', 'Excel\'den imalat listesi yükle', () => excelPenceresi(projeNo)]] : []),
+    ['↻', 'Eşitle', () => senkronize()]]);
   if (ben.yonetici) fab('+ İmalat', () => imalatPenceresi(projeNo, null));
   const ara = imalatArama.toLocaleLowerCase('tr');
   const filtreler = [['', 'Tümü'], ['yok', 'Başlanmadı'], ['devam', 'Devam eden'], ['tamam', 'Tamamlanan'], ['sorun', 'Uygun Değil var']];

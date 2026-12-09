@@ -1,6 +1,6 @@
 /* Uygulama dosyalarını telefonda saklar: internet yokken de açılır.
  * Önce ağdan dener (güncel sürüm), olmazsa saklanmış kopyayı verir. Google istekleri hiç saklanmaz. */
-const ONBELLEK = 'imalatkontrol-v1';
+const ONBELLEK = 'imalatkontrol-v2';
 const DOSYALAR = ['./', 'index.html', 'app.js', 'styles.css', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 

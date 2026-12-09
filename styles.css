@@ -85,3 +85,13 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .secim { display: flex; align-items: flex-start; gap: 10px; padding: 7px 0; }
 .secim input { width: 20px; height: 20px; margin-top: 2px; }
 .buyuk-foto { width: 100%; border-radius: 10px; display: block; }
+
+/* Excel'den yükleme */
+.aciklama { color: #555; font-size: 14px; margin: 6px 0; }
+.onizleme-ozet { background: var(--ana-acik); border-radius: 10px; padding: 10px 12px; margin-top: 12px; font-size: 14px; line-height: 1.6; }
+.onizleme-tablo { overflow-x: auto; margin-top: 10px; }
+.onizleme-tablo table { border-collapse: collapse; font-size: 13px; width: 100%; }
+.onizleme-tablo th, .onizleme-tablo td { border-bottom: 1px solid #e3e3e3; padding: 4px 6px; text-align: left; white-space: nowrap; }
+.onizleme-tablo th { color: #666; font-weight: 600; }
+.etiket { background: #e6f4ea; color: #1e7b34; border-radius: 6px; padding: 1px 6px; font-size: 12px; }
+.uyari { background: #fff4e5; color: #8a4b00; border-radius: 10px; padding: 8px 12px; margin-top: 10px; font-size: 13px; }
