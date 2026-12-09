@@ -1,0 +1,87 @@
+:root {
+  --ana: #1F4E78; --ana-acik: #e8eef5; --yazi: #1c1f23; --soluk: #6b7380; --cizgi: #e3e6ea;
+  --zemin: #f6f7f9; --kart: #fff;
+  --uygun: #2E7D32; --uygun-degil: #C62828; --beklemede: #EF6C00; --yok: #8a919c;
+  --ust: env(safe-area-inset-top, 0px); --alt: env(safe-area-inset-bottom, 0px);
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; background: var(--zemin); color: var(--yazi);
+  font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+button, input, select, textarea { font: inherit; color: inherit; }
+
+header#ust { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 4px;
+  background: var(--ana); color: #fff; padding: calc(var(--ust) + 6px) 8px 6px; min-height: 52px; }
+header h1 { flex: 1; font-size: 18px; margin: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ikon { background: none; border: 0; color: inherit; font-size: 22px; min-width: 40px; height: 40px; border-radius: 20px; cursor: pointer; }
+.ikon:active { background: rgba(255,255,255,.15); }
+#geri { font-size: 32px; line-height: 1; }
+
+#serit { background: #fdecea; color: #8a1c1c; padding: 10px 14px; font-size: 14px; cursor: pointer; }
+#serit.bilgi { background: #fff4e5; color: #7a4100; }
+#ilerleme { height: 3px; background: linear-gradient(90deg, var(--ana) 40%, #9bb8d3 50%, var(--ana) 60%);
+  background-size: 200% 100%; animation: kay 1s linear infinite; }
+@keyframes kay { from { background-position: 100% 0 } to { background-position: -100% 0 } }
+
+main { padding: 10px 12px calc(96px + var(--alt)); max-width: 760px; margin: 0 auto; }
+
+.ara { width: 100%; padding: 11px 14px; border: 1px solid var(--cizgi); border-radius: 12px; background: var(--kart); margin-bottom: 10px; }
+.cipler { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 8px; scrollbar-width: none; }
+.cip { flex: none; border: 1px solid var(--cizgi); background: var(--kart); padding: 6px 12px; border-radius: 16px; font-size: 14px; cursor: pointer; }
+.cip.secili { background: var(--ana-acik); border-color: var(--ana); color: var(--ana); font-weight: 600; }
+
+.liste { background: var(--kart); border-radius: 14px; overflow: hidden; border: 1px solid var(--cizgi); }
+.satir { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--cizgi); cursor: pointer; }
+.satir:last-child { border-bottom: 0; }
+.satir:active { background: #f0f2f5; }
+.satir .govde { flex: 1; min-width: 0; }
+.satir .ana { font-weight: 600; }
+.satir .alt { color: var(--soluk); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menu { background: none; border: 0; font-size: 22px; color: var(--soluk); width: 36px; height: 36px; border-radius: 18px; cursor: pointer; }
+.ilerle { font-weight: 700; font-size: 17px; }
+
+.kart { background: var(--kart); border: 1px solid var(--cizgi); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+.kart h2 { font-size: 17px; margin: 0 0 8px; }
+.kart h3 { font-size: 15px; margin: 0 0 6px; }
+.soluk { color: var(--soluk); font-size: 13px; }
+.bos { text-align: center; color: var(--soluk); padding: 40px 16px; }
+
+.adim { display: flex; align-items: center; gap: 8px; padding: 9px 2px; border-top: 1px solid var(--cizgi); cursor: pointer; }
+.adim:first-of-type { border-top: 0; }
+.adim .govde { flex: 1; }
+.adim .sonuc { font-size: 13px; font-weight: 600; white-space: nowrap; }
+
+.r-uygun { color: var(--uygun); } .r-uygun-degil { color: var(--uygun-degil); }
+.r-beklemede { color: var(--beklemede); } .r-yok { color: var(--yok); }
+
+label.alan { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--soluk); }
+.girdi { width: 100%; padding: 10px 12px; border: 1px solid var(--cizgi); border-radius: 10px; background: #fff; }
+textarea.girdi { min-height: 80px; resize: vertical; }
+.durumlar { display: flex; gap: 6px; flex-wrap: wrap; }
+.dugme { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 11px 16px; border-radius: 12px;
+  border: 0; background: var(--ana); color: #fff; font-weight: 600; cursor: pointer; }
+.dugme.tam { width: 100%; margin-top: 14px; }
+.dugme.ikincil { background: var(--ana-acik); color: var(--ana); }
+.dugme.tehlike { background: #fdecea; color: var(--uygun-degil); }
+.dugme:disabled { opacity: .45; }
+
+.fotolar { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; margin-top: 10px; }
+.foto { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: #dde3ea; cursor: pointer; }
+.foto img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.foto .etiket { position: absolute; left: 0; right: 0; bottom: 0; font-size: 11px; color: #fff; background: rgba(0,0,0,.55); padding: 2px 4px; }
+
+.gecmis { border-top: 1px solid var(--cizgi); padding: 10px 0; }
+.gecmis:first-of-type { border-top: 0; }
+
+#fab { position: fixed; right: 16px; bottom: calc(18px + var(--alt)); z-index: 6; border: 0; border-radius: 18px;
+  background: var(--ana); color: #fff; padding: 15px 20px; font-weight: 700; box-shadow: 0 6px 18px rgba(0,0,0,.25); cursor: pointer; }
+#bildirim { position: fixed; left: 50%; bottom: calc(90px + var(--alt)); transform: translateX(-50%); z-index: 20;
+  background: #222; color: #fff; padding: 10px 16px; border-radius: 10px; max-width: 90vw; font-size: 14px; }
+
+dialog { border: 0; border-radius: 16px; padding: 0; width: min(520px, 94vw); max-height: 88vh; }
+dialog::backdrop { background: rgba(0,0,0,.4); }
+#pencereIcerik { padding: 16px; overflow-y: auto; max-height: 88vh; }
+#pencereIcerik h2 { margin: 0 0 8px; font-size: 18px; }
+.pencere-dugmeler { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; position: sticky; bottom: -16px; background: #fff; padding: 8px 0; }
+.secim { display: flex; align-items: flex-start; gap: 10px; padding: 7px 0; }
+.secim input { width: 20px; height: 20px; margin-top: 2px; }
+.buyuk-foto { width: 100%; border-radius: 10px; display: block; }
