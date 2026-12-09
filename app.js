@@ -175,12 +175,14 @@ async function senkronize(sessiz) {
     // 2) Kullanıcı kaydı / rol
     const k = await islem('kayit', { ad: ayar.ad });
     if (k.ben) { ben = k.ben; sakla('ben', ben); }
-    // 3) Bekleyen fotoğrafları yükle
-    for (const f of await bekleyenFotolar()) {
-      await islem('fotoYukle', { projeNo: f.projeNo, assemblyNo: f.assemblyNo, dosyaAdi: f.dosyaAdi, veri: f.veri, kucuk: f.kucuk });
-      await fotoKuyruk('readwrite', st => st.delete(f.id));
-      fotoOnbellek.delete(f.projeNo + '|' + f.assemblyNo);
-    }
+    // 3) Bekleyen fotoğrafları yükle (fotoğraf hatası veri eşitlemesini durdurmaz)
+    try {
+      for (const f of await bekleyenFotolar()) {
+        await islem('fotoYukle', { projeNo: f.projeNo, assemblyNo: f.assemblyNo, dosyaAdi: f.dosyaAdi, veri: f.veri, kucuk: f.kucuk });
+        await fotoKuyruk('readwrite', st => st.delete(f.id));
+        fotoOnbellek.delete(f.projeNo + '|' + f.assemblyNo);
+      }
+    } catch (e) { console.warn('Fotoğraf yüklenemedi, sonra tekrar denenecek:', e); }
     // 4) Güncel verileri al
     const j = await oku_();
     veri = {
